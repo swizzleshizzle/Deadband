@@ -16,6 +16,22 @@ from uuid import UUID
 
 from ledger.types import AssetTransfer, Direction, Fill, Side, TradeStatus
 
+# Quantities closer than this are the same quantity. A corporate action divides
+# each fill separately at 50 digits, so lots that make exactly 3 shares together
+# sum to 3 plus or minus a few units in the last place. The bound sits between
+# that noise (under 1E-30 for any position below 1E15 units) and the smallest
+# unit any traded asset has, 1E-18, so it can never swallow a real remainder.
+_QUANTITY_DUST = Decimal("1E-30")
+
+
+def same_quantity(a: Decimal, b: Decimal) -> bool:
+    """Equal but for the rounding a corporate action leaves behind.
+
+    Both walks over a position (group_fills here, compute_pnl in ledger/pnl.py)
+    MUST decide "this closes it" with this one helper: if they disagree, a trade
+    is closed in one and still holding shares in the other."""
+    return abs(a - b) < _QUANTITY_DUST
+
 
 class TransferError(ValueError):
     """An outbound transfer that cannot be applied: nothing held, a short
@@ -161,7 +177,8 @@ def group_fills(
                             "against a short position: delivering shares out "
                             "requires a long holding"
                         )
-                    if t.quantity > position:
+                    closes = same_quantity(t.quantity, position)
+                    if t.quantity > position and not closes:
                         raise TransferError(
                             f"transfer of {t.quantity} on instrument {instrument_id} "
                             f"exceeds the {position} held at {t.occurred_at.isoformat()}"
@@ -169,7 +186,7 @@ def group_fills(
                     transfer_allocs.append(
                         TransferAllocation(t.id, t.quantity, t.occurred_at)
                     )
-                    if t.quantity == position:
+                    if closes:
                         position = Decimal(0)
                         flush(closed_at=t.occurred_at)
                     else:
@@ -197,11 +214,15 @@ def group_fills(
 
                     else:
                         # Opposite direction — reducing, possibly through zero.
-                        reducible = min(remaining, abs(position))
+                        # When the two sides match but for split rounding, the
+                        # whole fill belongs to this close: neither a speck of
+                        # position nor a speck of fill may survive it.
+                        closes = same_quantity(remaining, abs(position))
+                        reducible = remaining if closes else min(remaining, abs(position))
                         allocations.append(FillAllocation(f.id, reducible))
                         # ctx.prec=200 prevents rounding; exact-zero assignment is belt-and-braces
                         # to ensure the exhausted side is exactly zero regardless.
-                        if reducible == abs(position):
+                        if closes or reducible == abs(position):
                             position = Decimal(0)
                         else:
                             position += delta_sign * reducible

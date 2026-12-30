@@ -9,7 +9,7 @@ import io
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from importers.base import (
     CanonicalCash,
@@ -758,6 +758,55 @@ def _decimal(raw: str | None) -> Decimal:
     return Decimal(cleaned) if cleaned else Decimal("0")
 
 
+# Fidelity prints prices to the cent and fractional shares to three decimals, so
+# each printed figure can be off by half a unit of its last place.
+_PRICE_ROUNDING = Decimal("0.005")
+_QUANTITY_ROUNDING = Decimal("0.0005")
+_CENT = Decimal("0.01")
+_DERIVED_PRICE_QUANT = Decimal("1E-18")  # same storable scale as ledger/pnl.py
+
+
+def price_from_amount(
+    *,
+    side: Side,
+    quantity: Decimal,
+    multiplier: Decimal,
+    printed_price: Decimal,
+    fee: Decimal,
+    amount: Decimal,
+) -> Decimal | None:
+    """The price per unit that makes a fill move exactly `amount` of cash.
+
+    `amount` is Fidelity's signed Amount: negative for a buy, net of fees. The
+    printed price is rounded to the cent, which on a cheap share in size is
+    dollars of cost basis and cash that never happened.
+
+    Returns the printed price untouched when it already explains the amount, and
+    None when the amount cannot be this trade's -- wrong sign, or further from
+    the printed figures than their own rounding allows. None is the caller's cue
+    to keep the printed price and say so: a misread Amount column must not be
+    able to reprice a trade."""
+    if not amount.is_finite() or amount == 0 or (amount < 0) != (side is Side.BUY):
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 50
+        # The trade's own value: a buy's amount includes the fee, a sale's has
+        # already lost it.
+        value = -amount - fee if side is Side.BUY else amount + fee
+        if value < 0:
+            return None
+        units = quantity * multiplier
+        off_by = abs(value - units * printed_price)
+        if off_by == 0:
+            return printed_price
+        allowed = units * _PRICE_ROUNDING + _CENT
+        if quantity != quantity.to_integral_value():
+            allowed += printed_price * multiplier * _QUANTITY_ROUNDING
+        if off_by > allowed:
+            return None
+        return (value / units).quantize(_DERIVED_PRICE_QUANT)
+
+
 def _carries_money(raw: str | None) -> bool:
     """True if a raw quantity/amount field is non-zero -- or is present but
     unparseable, which must be treated as "might carry money" rather than
@@ -1137,13 +1186,36 @@ class FidelityImporter:
                 quote_currency="USD",
             )
 
+            # Never a rejection: the printed price is good to the cent, so a
+            # trade with an unusable Amount is slightly rounded, not unknown.
+            try:
+                amount = _decimal(row.get("amount"))
+            except InvalidOperation:
+                amount = Decimal("NaN")
+            exact_price = price_from_amount(
+                side=side,
+                quantity=abs(raw_qty),
+                multiplier=instrument.contract_multiplier,
+                printed_price=price,
+                fee=fee,
+                amount=amount,
+            )
+            if exact_price is None:
+                warnings.append(
+                    f"line {line_no}: {fill_symbol}: the Amount column is missing or does "
+                    "not fit this trade's quantity, price and fees; using the printed "
+                    "price, which Fidelity rounds"
+                )
+                exact_price = price
+
             fills.append(
                 CanonicalFill(
                     instrument=instrument,
                     executed_at=when,
                     side=side,
                     quantity=abs(raw_qty),
-                    price=price,
+                    price=exact_price,
+                    printed_price=price,
                     fee=fee,
                     fee_currency="USD",
                     external_ref=account,

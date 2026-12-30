@@ -15,6 +15,7 @@ from ledger.grouping import (
     FillAllocation,
     TransferAllocation,
     merge_fill_transfer_events,
+    same_quantity,
 )
 from ledger.types import Direction, Fill, Side
 
@@ -118,11 +119,12 @@ def compute_pnl(
                 # transfer-bearing trade legitimately ends with fees_realized
                 # < fees_total. That is the design, not a leak -- the module's
                 # identity is realized = gross - fees_REALIZED, which holds.
-                if position <= 0 or alloc.quantity > position:
+                closes = same_quantity(alloc.quantity, position)
+                if position <= 0 or (alloc.quantity > position and not closes):
                     raise ValueError(
                         f"transfer of {alloc.quantity} cannot apply to a position of {position}"
                     )
-                if alloc.quantity == position:
+                if closes:
                     basis_total = Decimal(0)  # exact: no division at all
                     position = Decimal(0)
                 else:
@@ -162,7 +164,8 @@ def compute_pnl(
                 # Remove a proportional slice of the EXACT basis rather than reconstructing
                 # from a rounded per-unit average. Identical in intent, but exact when the
                 # position closes fully, which is the common case.
-                if qty == position:
+                closes = same_quantity(qty, position)
+                if closes:
                     removed = basis_total  # exact: no division at all
                 else:
                     removed = basis_total * (qty / position)
@@ -172,7 +175,7 @@ def compute_pnl(
                 else:
                     gross += (proceeds - removed) * mult
                 basis_total -= removed
-                position -= qty
+                position = Decimal(0) if closes else position - qty
                 qty_closed += qty
                 exit_notional += qty * f.price
 

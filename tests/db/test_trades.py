@@ -1732,3 +1732,30 @@ async def test_an_expiry_booked_as_a_buy_leaves_the_position_open(conn):
     assert trade["realized_pnl"] == Decimal(0)
     assert trade["qty_opened"] == Decimal(4), "the free contracts inflate the position"
     assert trade["avg_entry"] == Decimal("0.25"), "and halve the average entry"
+
+
+async def test_selling_every_share_a_split_left_closes_the_stored_trade(conn):
+    """100 + 257 shares at 3-for-357 are 3 shares, but the two lots divide to a
+    sum a hair off 3. The stored trade must be closed and hold nothing."""
+    acc = await create_account(conn, name="Dust", venue="manual", account_type="cash")
+    inst = await upsert_instrument(
+        conn,
+        Instrument(id=None, asset_class=AssetClass.EQUITY, symbol="ZXCO", quote_currency="USD"),
+    )
+    lots = [
+        _fill(acc, inst, side=Side.BUY, quantity="100", price="1", ref="dust-1"),
+        _fill(acc, inst, side=Side.BUY, quantity="257", price="1", ref="dust-2"),
+        replace(
+            _fill(acc, inst, side=Side.SELL, quantity="3", price="120", ref="dust-3"),
+            executed_at=T0,
+        ),
+    ]
+    await insert_fills(conn, lots)
+    await add_action(conn, _split(inst, num="3", den="357"))
+    await regroup_account(conn, acc)
+
+    (trade,) = await list_trades(conn, acc)
+    assert trade["status"] == "closed"
+    assert trade["open_quantity"] == 0
+    assert trade["realized_pnl"] == Decimal(3)
+    assert not await open_positions(conn, acc)

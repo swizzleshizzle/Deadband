@@ -137,6 +137,13 @@ class CanonicalFill:
     # the distinction exists so contributed_capital can exclude reinvestment
     # while cost_basis stays tax-correct. Constrained by fill_funding_source_chk.
     funding_source: str = "external"
+    # The price the venue PRINTED, when `price` is a more exact one worked out
+    # from the money that moved. Dedupe keys are built from this one (see
+    # db/importing.py's _fill_dedupe_keys): every fill already in a ledger was
+    # hashed on the printed price, so hashing `price` instead would make each of
+    # them look new and the next overlapping import would double the position.
+    # None means `price` is the printed price.
+    printed_price: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
