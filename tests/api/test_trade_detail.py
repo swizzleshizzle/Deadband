@@ -1,8 +1,9 @@
 """GET /api/trades/{id}: everything Trade detail renders (spec §6)."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from db.accounts import create_account
 from db.fills import insert_fills
@@ -119,3 +120,20 @@ async def test_unknown_trade_is_404(client):
     r = await client.get(f"/api/trades/{uuid4()}")
     assert r.status_code == 404
     assert r.json()["detail"] == "trade not found"
+
+
+async def test_simultaneous_fills_are_listed_opening_side_first(client, conn):
+    acc = await create_account(conn, name="S", venue="manual", account_type="cash")
+    inst = await upsert_instrument(
+        conn, Instrument(id=None, asset_class=AssetClass.EQUITY, symbol="ZZC", quote_currency="USD")
+    )
+    buy = _fill(acc, inst, side=Side.BUY, qty="1", price="5", minutes=0, ref="c1")
+    sell = _fill(acc, inst, side=Side.SELL, qty="1", price="4", minutes=0, ref="c2")
+    # The sale gets the lower id, which is what used to put it first.
+    await insert_fills(conn, [replace(buy, id=UUID(int=2)), replace(sell, id=UUID(int=1))])
+    await regroup_account(conn, acc)
+    trade_id = await conn.fetchval("SELECT id FROM trade WHERE account_id = $1", acc)
+
+    body = (await client.get(f"/api/trades/{trade_id}")).json()
+
+    assert [f["side"] for f in body["fills"]] == ["buy", "sell"]

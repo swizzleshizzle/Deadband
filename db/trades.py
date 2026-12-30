@@ -380,9 +380,9 @@ async def regroup_account(conn: asyncpg.Connection, account_id: UUID) -> int:
                 g.allocations, by_id, multipliers, g.direction, transfers=g.transfers
             )
             # The opening allocation is this trade's stable identity across regroups.
-            opening_allocation = min(
-                g.allocations, key=lambda a: (by_id[a.fill_id].executed_at, str(a.fill_id))
-            )
+            # Allocations arrive in walk order, so the first one opened the trade;
+            # sorting them again here could disagree with the walk about ties.
+            opening_allocation = g.allocations[0]
             # `opening_id`, not `opening_fill_id`: for a spinoff-derived trade it
             # is a derived_fill id, and which of trade's two opening columns it
             # is written to below follows from that.

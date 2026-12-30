@@ -265,31 +265,23 @@ def test_multi_bucket_order_independence():
     assert result_forward == result_reversed
 
 
-def test_simultaneous_fills_deterministic_by_id():
-    """Fills with identical timestamps are sorted by str(id) for determinism."""
-    id_a = UUID("00000000-0000-0000-0000-000000000001")
-    id_b = UUID("00000000-0000-0000-0000-000000000002")
-
-    # Create fills with known IDs
+def test_simultaneous_fills_do_not_depend_on_id_order():
+    """The buy opens and the sale closes, whichever got the lower id."""
     from dataclasses import replace
 
-    buy_a = replace(fill(Side.BUY, "1", "100", 0), id=id_a)
-    sell_b = replace(fill(Side.SELL, "1", "110", 0), id=id_b)
+    low = UUID("00000000-0000-0000-0000-000000000001")
+    high = UUID("00000000-0000-0000-0000-000000000002")
 
-    # Forward order
-    result_forward = group_fills([buy_a, sell_b])
+    for buy_id, sell_id in ((low, high), (high, low)):
+        buy = replace(fill(Side.BUY, "1", "100", 0), id=buy_id)
+        sell = replace(fill(Side.SELL, "1", "110", 0), id=sell_id)
 
-    # Reversed order
-    result_reversed = group_fills([sell_b, buy_a])
+        result = group_fills([buy, sell])
 
-    # Results should be identical because buy_a's id sorts before sell_b's id
-    assert result_forward == result_reversed
-    assert len(result_forward) == 1
-    assert result_forward[0].status is TradeStatus.CLOSED
-
-
-# --- transfers (branch B): reduce-only closing events. Loud or not at all --
-# --- never clamped, never against a short, never with nothing held.
+        assert result == group_fills([sell, buy])
+        assert len(result) == 1
+        assert result[0].status is TradeStatus.CLOSED
+        assert result[0].direction is Direction.LONG
 
 
 def xfer(qty, minutes=0, instrument=BTC, account=ACC) -> AssetTransfer:

@@ -120,6 +120,10 @@ async def trade_detail(
             trade_id,
         )
     ]
+    # Simultaneous fills: opening side first, as the grouper walked them (see
+    # same_moment_key in ledger/grouping.py). Stable, so ties keep the SQL order.
+    closing_side = "buy" if trade["direction"] == Direction.SHORT.value else "sell"
+    fills.sort(key=lambda f: (f["executed_at"], f["side"] == closing_side))
 
     # Timeline: the fills as events, corporate actions on the trade's
     # instrument(s) with an ex-date inside the trade's window, transfers that

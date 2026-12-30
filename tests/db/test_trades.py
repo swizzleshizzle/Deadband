@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -1759,3 +1759,41 @@ async def test_selling_every_share_a_split_left_closes_the_stored_trade(conn):
     assert trade["open_quantity"] == 0
     assert trade["realized_pnl"] == Decimal(3)
     assert not await open_positions(conn, acc)
+
+
+async def test_a_day_trade_from_a_date_only_venue_is_never_a_short(conn):
+    """Both id orders, because an imported fill's id is random: before the fix
+    one of these two accounts showed a short sale."""
+    for n, (buy_id, sell_id) in enumerate([(1, 2), (4, 3)]):
+        acc = await create_account(conn, name=f"D{n}", venue="manual", account_type="cash")
+        inst = await upsert_instrument(
+            conn,
+            Instrument(id=None, asset_class=AssetClass.EQUITY, symbol="ZXD", quote_currency="USD"),
+        )
+        midnight = datetime(2026, 8, 3, tzinfo=UTC)
+        fills = [
+            Fill(
+                id=UUID(int=fill_id),
+                account_id=acc,
+                instrument_id=inst,
+                executed_at=midnight,
+                side=side,
+                quantity=Decimal(1),
+                price=Decimal(price),
+                fee=Decimal("0"),
+                fee_currency="USD",
+                source=FillSource.CSV,
+                venue_fill_id=None,
+                is_estimated=False,
+            )
+            for fill_id, side, price in [(buy_id, Side.BUY, 5), (sell_id, Side.SELL, 4)]
+        ]
+        await insert_fills(conn, fills)
+
+        await regroup_account(conn, acc)
+
+        (trade,) = await list_trades(conn, acc)
+        assert trade["direction"] == "long"
+        assert trade["status"] == "closed"
+        assert trade["realized_pnl"] == Decimal(-1)
+        assert trade["opening_fill_id"] == UUID(int=buy_id)
