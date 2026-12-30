@@ -176,11 +176,12 @@ def compute_pnl(
                     removed = basis_total  # exact: no division at all
                 else:
                     removed = basis_total * (qty / position)
+                prior = f.prior_basis * qty / f.quantity  # see Fill.prior_basis
                 proceeds = qty * f.price
                 if direction is Direction.SHORT:
                     gross += (removed - proceeds) * mult
                 else:
-                    gross += (proceeds - removed) * mult
+                    gross += (proceeds - removed - prior) * mult
                 basis_total -= removed
                 position = Decimal(0) if closes else position - qty
                 qty_closed += qty

@@ -130,6 +130,12 @@ class Fill:
     # distribution the position itself produced. Mirrors
     # CanonicalFill.funding_source; constrained by fill_funding_source_chk.
     funding_source: str = "external"
+    # Cost these units took with them on top of the position's average, when a
+    # closing fill came before a spinoff. The spinoff lowers the price of every
+    # purchase, including the part already sold, and this gives that part back
+    # so the sale's profit does not move. Set only by adjust_fills
+    # (ledger/corporate.py) on its in-memory copies; never stored.
+    prior_basis: Decimal = Decimal(0)
 
     def __post_init__(self) -> None:
         if self.quantity <= 0:

@@ -203,7 +203,7 @@ async def regroup_account(conn: asyncpg.Connection, account_id: UUID) -> int:
             # Kept for the provenance pass below, which runs AFTER adjustment so
             # it can stop as soon as the fills that actually exist are attributed.
             spinoffs = [(aid, a) for aid, a in pairs if a.action_type is ActionType.SPINOFF]
-            fills = adjust_fills(fills, [a for _id, a in pairs])
+            fills = adjust_fills(fills, [a for _id, a in pairs], transfers)
             transfers = adjust_transfers(transfers, [a for _id, a in pairs])
 
     derived = [f for f in fills if f.id not in real_ids]

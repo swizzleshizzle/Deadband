@@ -1386,8 +1386,8 @@ async def test_a_synthetic_fill_that_inverts_to_nothing_is_refused(
     await add_action(conn, _spinoff(instrument_id, zxcb))
     real_adjust_fills = adjust_fills
 
-    def _also_mints_an_unmodelled_id(fills, actions):
-        adjusted = real_adjust_fills(fills, actions)
+    def _also_mints_an_unmodelled_id(fills, actions, transfers=()):
+        adjusted = real_adjust_fills(fills, actions, transfers)
         return [*adjusted, replace(adjusted[0], id=uuid4())]
 
     monkeypatch.setattr("db.trades.adjust_fills", _also_mints_an_unmodelled_id)
@@ -1797,3 +1797,25 @@ async def test_a_day_trade_from_a_date_only_venue_is_never_a_short(conn):
         assert trade["status"] == "closed"
         assert trade["realized_pnl"] == Decimal(-1)
         assert trade["opening_fill_id"] == UUID(int=buy_id)
+
+
+async def test_shares_sold_before_a_spinoff_mint_no_child(conn, account_with_1800, zxcb):
+    """End to end for tests/test_spinoff_holding.py: 600 of 1,800 sold first, so
+    1,200 were held and a 1:10 spinoff delivers 120, not 180. The sale's profit
+    must be the same before and after the action is recorded."""
+    account_id, instrument_id = account_with_1800
+    sale = _fill(
+        account_id, instrument_id, side=Side.SELL, quantity="600", price="0.07", ref="zxs",
+        executed_at=datetime(2026, 3, 1, tzinfo=UTC),  # the day before the ex-date
+    )
+    await insert_fills(conn, [sale])
+    await regroup_account(conn, account_id)
+    realized = "SELECT sum(realized_pnl) FROM trade WHERE account_id = $1"
+    before = await conn.fetchval(realized, account_id)
+
+    await add_action(conn, _spinoff(instrument_id, zxcb))
+    await regroup_account(conn, account_id)
+
+    held = {p.instrument_id: p.quantity for p in await open_positions(conn, account_id)}
+    assert held == {instrument_id: Decimal(1200), zxcb: Decimal(120)}
+    assert await conn.fetchval(realized, account_id) == before

@@ -106,6 +106,18 @@ def same_moment_key(f: Fill, opening_side: Side) -> tuple[bool, Decimal, Decimal
     return (f.side is not opening_side, f.quantity, f.price, str(f.id))
 
 
+def walk_order(
+    fills: Sequence[Fill], transfers: Sequence[AssetTransfer]
+) -> list[Fill | AssetTransfer]:
+    """One position's fills and transfers in the order the ledger walks them."""
+    return _order_same_moment_fills(
+        merge_fill_transfer_events(
+            [(f.executed_at, str(f.id), f) for f in fills],
+            [(t.occurred_at, str(t.id), t) for t in transfers],
+        )
+    )
+
+
 def _order_same_moment_fills(
     events: Sequence[Fill | AssetTransfer],
 ) -> list[Fill | AssetTransfer]:
@@ -162,20 +174,12 @@ def group_fills(
 
     all_keys = set(buckets) | set(xfer_buckets)
     for account_id, instrument_id in sorted(all_keys, key=lambda k: (str(k[0]), str(k[1]))):
-        bucket = buckets[(account_id, instrument_id)]
-        xfers = sorted(
-            xfer_buckets[(account_id, instrument_id)],
-            key=lambda t: (t.occurred_at, str(t.id)),
-        )
-        events = merge_fill_transfer_events(
-            [(f.executed_at, str(f.id), f) for f in bucket],
-            [(t.occurred_at, str(t.id), t) for t in xfers],
-        )
-
         with localcontext() as ctx:
             ctx.prec = 200
 
-            events = _order_same_moment_fills(events)
+            events = walk_order(
+                buckets[(account_id, instrument_id)], xfer_buckets[(account_id, instrument_id)]
+            )
             position = Decimal(0)
             allocations: list[FillAllocation] = []
             transfer_allocs: list[TransferAllocation] = []
