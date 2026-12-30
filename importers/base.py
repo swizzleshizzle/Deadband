@@ -41,13 +41,13 @@ def normalize_field(name: str | None) -> str:
     effort (see zero_price_warning's docstring)."""
     return _FIELD_QUALIFIER_RE.sub("", (name or "").strip().lower()).strip()
 
-# Canonical sign convention for CanonicalCash.amount: amount is ALWAYS positive;
-# direction is carried entirely by `kind`, never by the sign of `amount`. A
-# negative deposit or a negative withdrawal is not representable — a negative
-# `amount` is always a bug, in an importer or in a consumer, not a legitimate
-# outflow. Every importer must normalize with abs() at the point `amount` is
-# built (see importers/coinbase.py and importers/fidelity.py), rather than
-# leaving each venue's raw export sign to leak through. `OUTFLOW_KINDS` is
+# Canonical sign convention for CanonicalCash.amount: direction is carried by
+# `kind`, so an ordinary movement is positive whichever way the money went. A
+# negative `amount` means exactly one thing: the venue took back an earlier
+# movement of that kind (a reversed dividend, a refunded fee). It is never how
+# an ordinary outflow is written, so every importer must normalize the venue's
+# own sign at the point `amount` is built (see importers/coinbase.py and
+# importers/fidelity.py), never let it leak through. `OUTFLOW_KINDS` is
 # defined ONCE here so a consumer that needs to net cash movements (e.g. sum
 # deposits minus withdrawals/fees) has a single shared source for "which kinds
 # subtract" instead of every caller inventing its own sign map.
@@ -167,7 +167,7 @@ class CanonicalTransfer:
 class CanonicalCash:
     occurred_at: datetime
     kind: str
-    amount: Decimal  # always positive — see OUTFLOW_KINDS docstring above
+    amount: Decimal  # negative only for a reversal — see OUTFLOW_KINDS above
     currency: str
     symbol: str | None = None
     venue_ref: str | None = None

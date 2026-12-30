@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation, localcontext
 
 from importers.base import (
+    OUTFLOW_KINDS,
     CanonicalCash,
     CanonicalFill,
     CanonicalTransfer,
@@ -1752,13 +1753,19 @@ class FidelityImporter:
                     row, raw_row, account, line_no, f"line {line_no}: non-finite amount, skipped"
                 )
                 continue
-            # Canonical convention (see importers.base.OUTFLOW_KINDS): amount is
-            # always positive, direction lives in `kind` alone. Fidelity's raw
-            # Amount column is signed (negative for a withdrawal/purchase-style
-            # outflow, e.g. "ELECTRONIC FUNDS TRANSFER PAID" exports -2000.00),
-            # so this abs() is load-bearing here, unlike Coinbase's twin where
-            # the raw export is already positive.
-            amount = abs(amount)
+            # Canonical convention (see importers.base.OUTFLOW_KINDS): `kind`
+            # says which way money normally moves, and amount is positive when it
+            # moved that way. Fidelity's raw Amount is signed by the balance (a
+            # withdrawal exports -2000.00), so an outflow's sign is flipped. A
+            # row signed AGAINST its kind takes an earlier one back, and stays
+            # negative: abs() here used to add a reversed dividend a second time.
+            if rule.cash_kind in OUTFLOW_KINDS:
+                amount = -amount
+            if amount < 0:
+                warnings.append(
+                    f"line {line_no}: {rule.cash_kind} cash movement with the opposite "
+                    "sign; recorded as a reversal of an earlier one"
+                )
             # C2: cash rows had no equivalent of the fill branch's
             # zero_price_warning -- a missing/misnamed Amount column
             # silently produced a $0.00 cash movement with no warning at

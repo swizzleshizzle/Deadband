@@ -5137,6 +5137,26 @@ async def test_fills_add_creates_a_fill_and_regroups(conn, monkeypatch, capsys):
     assert await conn.fetchval("SELECT count(*) FROM trade WHERE account_id = $1", acc) == 1
 
 
+async def test_fills_add_stores_a_typed_option_as_an_option(conn, monkeypatch, capsys):
+    async def fake_create_pool(*_a, **_kw):
+        return _FakePool(conn)
+
+    monkeypatch.setattr(cli, "create_pool", fake_create_pool)
+    acc = await create_account(conn, name="CliOption", venue="manual", account_type="cash")
+
+    rc = await cli.cmd_fills_add(_fills_add_args(account=acc, symbol="ZZQ261120C7.5"))
+    assert rc == 0, capsys.readouterr().err
+    row = await conn.fetchrow(
+        "SELECT i.asset_class, i.contract_multiplier FROM fill f "
+        "JOIN instrument i ON i.id = f.instrument_id WHERE f.account_id = $1",
+        acc,
+    )
+    assert tuple(row) == ("option", Decimal(100))
+
+    assert await cli.cmd_fills_add(_fills_add_args(account=acc, symbol="ZZQ 7.5C 11/20")) == 2
+    assert await conn.fetchval("SELECT count(*) FROM fill WHERE account_id = $1", acc) == 1
+
+
 async def test_fills_add_rejects_a_blank_symbol(conn, monkeypatch):
     """Issue #27: an instrument was minted with symbol='' and became an unnamed
     position that renders as a blank row. Manual entry must not be a second way

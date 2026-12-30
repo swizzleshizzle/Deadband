@@ -14,8 +14,8 @@ from ledger.types import Side
 @dataclass(frozen=True, slots=True)
 class CashMovementRow:
     kind: str
-    # Always positive -- direction lives in `kind`. See OUTFLOW_KINDS'
-    # docstring in importers/base.py: a negative amount is a bug, not an outflow.
+    # Direction lives in `kind`; negative only when it reverses an earlier
+    # movement of that kind. See OUTFLOW_KINDS in importers/base.py.
     amount: Decimal
 
 

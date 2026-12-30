@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
 import asyncpg
+
+from db.corporate import actions_for_instruments
+from ledger.corporate import restate_price
 
 # How far ahead of "now" a mark's as_of may sit before it is refused.
 #
@@ -55,6 +58,10 @@ async def latest_marks(
 ) -> dict[UUID, tuple[Decimal, datetime]]:
     """Most recent mark per instrument, with its timestamp.
 
+    The price is in today's share units: a mark from before a recorded split is
+    restated by it (see restate_price), because the share count already is. The
+    stored row keeps the price as it was quoted.
+
     The timestamp is returned, not discarded, so a caller can show a mark's
     age. A month-old mark rendered identically to a fresh one is a quiet way
     to mislead. An instrument with no mark is ABSENT from the mapping --
@@ -76,7 +83,16 @@ async def latest_marks(
         """,
         list(instrument_ids),
     )
-    return {r["instrument_id"]: (r["price"], r["as_of"]) for r in rows}
+    actions = await actions_for_instruments(conn, [r["instrument_id"] for r in rows])
+    return {
+        r["instrument_id"]: (
+            restate_price(
+                r["price"], r["as_of"].astimezone(UTC).date(), r["instrument_id"], actions
+            ),
+            r["as_of"],
+        )
+        for r in rows
+    }
 
 
 async def resolve_instrument_by_symbol(conn: asyncpg.Connection, symbol: str) -> UUID:

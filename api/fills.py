@@ -21,7 +21,8 @@ from db.accounts import get_account
 from db.fills import add_manual_fills, delete_manual_fill
 from db.instruments import upsert_instrument
 from db.trades import regroup_account
-from ledger.types import AssetClass, Fill, FillSource, Instrument, Side
+from importers.typed_symbol import typed_instrument
+from ledger.types import Fill, FillSource, Side
 
 router = APIRouter()
 
@@ -61,9 +62,10 @@ async def create_fills(
     # true even so, but failing early keeps the error clean.
     parsed = []
     for i, leg in enumerate(body.fills):
-        symbol = leg.symbol.strip()
-        if not symbol:
-            raise HTTPException(422, f"fills[{i}].symbol: must not be blank")
+        try:
+            instrument = typed_instrument(leg.symbol)
+        except ValueError as exc:
+            raise HTTPException(422, f"fills[{i}].symbol: {exc}") from None
         quantity = parse_decimal(leg.quantity, f"fills[{i}].quantity")
         if quantity <= 0:
             raise HTTPException(422, f"fills[{i}].quantity: must be positive")
@@ -73,7 +75,7 @@ async def create_fills(
             raise HTTPException(422, f"fills[{i}].side: {leg.side!r} is not buy/sell") from None
         parsed.append(
             (
-                symbol.upper(),
+                instrument,
                 side,
                 quantity,
                 parse_decimal(leg.price, f"fills[{i}].price"),
@@ -92,20 +94,14 @@ async def create_fills(
 
     async with conn.transaction():
         fills = []
-        for symbol, side, quantity, price, fee, fee_currency, executed_at in parsed:
+        for instrument, side, quantity, price, fee, fee_currency, executed_at in parsed:
             # quote_currency is part of the instrument NATURAL KEY (see
             # db/instruments.py, instrument_natural_key) and is a different
-            # concept from a fill's fee_currency. The CLI's cmd_fills_add
-            # always mints with quote_currency="USD" regardless of
-            # --fee-currency (cli.py); this must match exactly, or posting
-            # the same symbol with a non-USD fee_currency mints a second
-            # instrument row and silently splits the position in two.
-            instrument_id = await upsert_instrument(
-                conn,
-                Instrument(
-                    id=None, asset_class=AssetClass.EQUITY, symbol=symbol, quote_currency="USD"
-                ),
-            )
+            # concept from a fill's fee_currency. typed_instrument always uses
+            # "USD", here and in the CLI's cmd_fills_add: taking it from the
+            # fee_currency would mint a second instrument row for the same
+            # symbol and silently split the position in two.
+            instrument_id = await upsert_instrument(conn, instrument)
             fills.append(
                 Fill(
                     id=uuid4(), account_id=body.account_id, instrument_id=instrument_id,

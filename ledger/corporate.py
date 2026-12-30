@@ -210,6 +210,31 @@ def adjust_transfers(
     return result
 
 
+def restate_price(
+    price: Decimal, as_of: date, instrument_id: UUID, actions: Sequence[CorporateAction]
+) -> Decimal:
+    """A price quoted on `as_of`, in today's share units.
+
+    adjust_fills restates the share count for every split, so a price quoted
+    before one has to be restated too, or the position is worth the split ratio
+    too much. Same day rule as adjust_fills: a price from the ex-date itself is
+    already in new units.
+
+    Splits only. A merger or symbol change moves the position to another
+    instrument, where the old price is never looked up, and what a spinoff does
+    to the parent's price is up to the market."""
+    with localcontext() as ctx:
+        ctx.prec = 50
+        for action in actions:
+            if (
+                action.instrument_id == instrument_id
+                and action.action_type in {ActionType.SPLIT, ActionType.REVERSE_SPLIT}
+                and as_of < action.ex_date
+            ):
+                price = price * action.ratio_denominator / action.ratio_numerator
+        return price
+
+
 def adjust_fills(fills: Sequence[Fill], actions: Sequence[CorporateAction]) -> list[Fill]:
     """Return adjusted copies of `fills`, applying `actions` in ex-date order.
 
