@@ -67,12 +67,15 @@ def _fill_dedupe_keys(
         if cf.venue_fill_id:
             keys.append((cf.venue_fill_id, None))
             continue
+        # Identity is what the venue printed, never the price derived from it --
+        # see CanonicalFill.printed_price.
+        printed = cf.price if cf.printed_price is None else cf.printed_price
         key = (
             cf.executed_at,
             cf.instrument.symbol.upper(),
             cf.side.value.lower(),
             cf.quantity,
-            cf.price,
+            printed,
         )
         occurrence = fill_occurrence[key]
         fill_occurrence[key] += 1
@@ -82,7 +85,7 @@ def _fill_dedupe_keys(
             cf.instrument.symbol,
             cf.side.value,
             cf.quantity,
-            cf.price,
+            printed,
             occurrence,
         )
         keys.append((None, fill_hash))

@@ -1,3 +1,4 @@
+import dataclasses
 import pathlib
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -1001,3 +1002,24 @@ async def test_probe_counts_committed_transfers(conn):
     await commit_batch(conn, acc, _transfer_batch(), source="csv")
     report = await probe_duplicates(conn, acc, _transfer_batch())
     assert report.transfer_dupes == 1
+
+
+async def test_a_fill_stored_at_the_printed_price_is_not_imported_twice(conn):
+    """A ledger filled before the importer read Amount holds the printed price
+    and a hash of it. The same export must still be recognised as the same
+    trade; otherwise the next overlapping import doubles every position."""
+    text = (
+        "Run Date,Account Number,Action,Symbol,Description,Quantity,Price,Commission,Fees,Amount\n"
+        "01/15/2026,X12345678,YOU BOUGHT,ZXCO,ZEPHYR EXPLORATION CO,4000,0.12,,,-486.00\n"
+    )
+    batch = FidelityImporter().parse(text)
+    (fill,) = batch.fills
+    assert fill.price == Decimal("0.1215")
+    as_stored_before = dataclasses.replace(fill, price=Decimal("0.12"), printed_price=None)
+
+    acc = await create_account(conn, name="F", venue="fidelity", account_type="cash")
+    await commit_batch(conn, acc, ImportBatch(fills=(as_stored_before,)), source="csv")
+
+    assert (await probe_duplicates(conn, acc, batch)).fill_dupes == 1
+    result = await commit_batch(conn, acc, batch, source="csv")
+    assert (result.fills_inserted, result.fills_skipped) == (0, 1)
