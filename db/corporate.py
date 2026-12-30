@@ -16,6 +16,7 @@ from uuid import UUID
 import asyncpg
 
 from db.fills import fetch_fills
+from db.transfers import fetch_transfers
 from ledger.corporate import ActionType, CorporateAction, adjust_fills
 from ledger.types import Fill
 
@@ -200,8 +201,9 @@ async def preview_effect(
     created: list[Fill] = []
     for account_id in account_ids:
         fills = await fetch_fills(conn, account_id)
-        before = {f.id: f for f in adjust_fills(fills, stored)}
-        after = {f.id: f for f in adjust_fills(fills, proposed)}
+        transfers = await fetch_transfers(conn, account_id)
+        before = {f.id: f for f in adjust_fills(fills, stored, transfers)}
+        after = {f.id: f for f in adjust_fills(fills, proposed, transfers)}
         touched = 0
         for fill_id, b in before.items():
             a = after.get(fill_id)

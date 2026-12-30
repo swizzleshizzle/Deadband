@@ -506,13 +506,11 @@ def test_spinoff_does_not_apply_to_sell_fills():
     assert adjusted[0] == sell_fill
 
 
-def test_spinoff_on_fully_closed_position_still_reduces_buy_basis():
-    """I4: A fully-closed pre-ex_date position still has BUY basis reduced.
-    This is a known limitation — we cannot tell if it was held at ex_date."""
-    fid_buy = uuid4()
-    fid_sell = uuid4()
-    buy_fill = fill("10", "100", 1, fill_id=fid_buy)
-    sell_fill = fill("10", "120", 5, side=Side.SELL, fill_id=fid_sell)
+def test_spinoff_ignores_a_position_closed_before_the_ex_date():
+    """I4, fixed 2026-12-30: nothing was held on the ex-date, so no cost moves
+    and no new shares appear. More cases in tests/test_spinoff_holding.py."""
+    buy_fill = fill("10", "100", 1)
+    sell_fill = fill("10", "120", 5, side=Side.SELL)
 
     action = CorporateAction(
         instrument_id=OLD,
@@ -524,19 +522,7 @@ def test_spinoff_on_fully_closed_position_still_reduces_buy_basis():
         basis_allocation=Decimal("0.20"),
     )
 
-    adjusted = adjust_fills([buy_fill, sell_fill], [action])
-
-    # Buy is reduced (even though it was fully closed before ex_date)
-    buy = [f for f in adjusted if f.id == fid_buy][0]
-    assert buy.price == Decimal("80")  # 100 * (1 - 0.20)
-
-    # Sell is untouched
-    sell = [f for f in adjusted if f.id == fid_sell][0]
-    assert sell.price == Decimal("120")
-
-    # Spinoff created from BUY only
-    spun = [f for f in adjusted if f.instrument_id == NEW]
-    assert len(spun) == 1
+    assert adjust_fills([buy_fill, sell_fill], [action]) == [buy_fill, sell_fill]
 
 
 # ============================================================================

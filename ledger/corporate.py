@@ -15,6 +15,7 @@ from decimal import Decimal, localcontext
 from enum import StrEnum
 from uuid import UUID, uuid5
 
+from ledger.grouping import same_quantity, walk_order
 from ledger.types import AssetTransfer, Fill, Side
 
 
@@ -142,9 +143,8 @@ def adjust_transfers(
     SPINOFFS ARE DELIBERATELY SKIPPED. A transfer is an outflow, not a holding:
     minting a child transfer would fabricate an outflow of shares that were
     never received (the parent shares left before the child existed for them).
-    The transfer-by-spinoff interplay is recorded as a gap rather than solved
-    here -- adjust_fills mints children per-fill regardless of later outflows,
-    which is the same position-blindness gap #53 tracks."""
+    adjust_fills reads the transfers itself, so that shares delivered out before
+    a spinoff mint no child either."""
     missing = [t for t in transfers if t.id is None]
     if missing:
         raise ValueError(
@@ -210,6 +210,50 @@ def adjust_transfers(
     return result
 
 
+def _held_through(
+    fills: Sequence[Fill], transfers: Sequence[AssetTransfer]
+) -> tuple[dict[UUID, Decimal], dict[UUID, Decimal]]:
+    """What one long position still holds at the end of `fills`.
+
+    Returns (units of each purchase still held, average cost of the units each
+    earlier sale took), both empty when nothing is held long. Average cost has
+    no lots, so a sale takes the same share of every purchase before it. A
+    position that went back to flat starts again: its fills appear in neither."""
+    held: dict[UUID, Decimal] = {}
+    sold_cost: dict[UUID, Decimal] = {}
+    position = basis = Decimal(0)
+
+    for event in walk_order(fills, transfers):
+        is_transfer = isinstance(event, AssetTransfer)
+        if not is_transfer and event.side is Side.BUY:
+            opened = event.quantity + min(position, Decimal(0))  # net of any short it covers
+            position += event.quantity
+            if same_quantity(position, Decimal(0)):
+                position = Decimal(0)
+            elif position > 0:
+                held[event.id] = opened
+                basis += opened * event.price
+            continue
+
+        if position <= 0:
+            position -= event.quantity
+        elif event.quantity >= position or same_quantity(event.quantity, position):
+            closes = same_quantity(event.quantity, position)
+            position = Decimal(0) if closes else position - event.quantity
+            basis = Decimal(0)
+            held, sold_cost = {}, {}
+        else:
+            cost = basis * event.quantity / position
+            if not is_transfer:
+                sold_cost[event.id] = cost
+            basis -= cost
+            kept = (position - event.quantity) / position
+            held = {fill_id: q * kept for fill_id, q in held.items()}
+            position -= event.quantity
+
+    return held, sold_cost
+
+
 def restate_price(
     price: Decimal, as_of: date, instrument_id: UUID, actions: Sequence[CorporateAction]
 ) -> Decimal:
@@ -235,7 +279,11 @@ def restate_price(
         return price
 
 
-def adjust_fills(fills: Sequence[Fill], actions: Sequence[CorporateAction]) -> list[Fill]:
+def adjust_fills(
+    fills: Sequence[Fill],
+    actions: Sequence[CorporateAction],
+    transfers: Sequence[AssetTransfer] = (),
+) -> list[Fill]:
     """Return adjusted copies of `fills`, applying `actions` in ex-date order.
 
     Adjustments apply only to fills executed strictly BEFORE ex_date (UTC day
@@ -243,9 +291,10 @@ def adjust_fills(fills: Sequence[Fill], actions: Sequence[CorporateAction]) -> l
     local, so sessions crossing midnight UTC can have adjacent fills treated
     differently — a known limitation pending position-aware calcs in a later task.
 
-    For spinoffs, only BUY fills get basis reallocated. A fully-closed pre-
-    ex_date position still has its BUY fills' basis reduced — correcting this
-    needs position awareness (later task). SELL fills are untouched by spinoffs."""
+    A spinoff reaches only a LONG position still held on its ex-date (see
+    _held_through): each purchase gives up part of its price, and the new shares
+    are issued for the units still held. `transfers` are the account's outbound
+    transfers as stored, needed because shares delivered out are not held."""
     missing = [f for f in fills if f.id is None]
     if missing:
         raise ValueError(f"adjust_fills requires persisted fills; {len(missing)} have id=None")
@@ -255,8 +304,33 @@ def adjust_fills(fills: Sequence[Fill], actions: Sequence[CorporateAction]) -> l
     with localcontext() as ctx:
         ctx.prec = 50
 
-        for action in _ordered_actions(actions):
+        ordered = _ordered_actions(actions)
+        for i, action in enumerate(ordered):
             next_result: list[Fill] = []
+
+            held: dict[UUID, Decimal] = {}
+            sold_cost: dict[UUID, Decimal] = {}
+            if action.action_type is ActionType.SPINOFF:
+                before = [
+                    f
+                    for f in result
+                    if f.instrument_id == action.instrument_id
+                    and f.executed_at.date() < action.ex_date
+                ]
+                # In the units this step sees: every earlier action applied.
+                moved = [
+                    t
+                    for t in adjust_transfers(transfers, ordered[:i])
+                    if t.instrument_id == action.instrument_id
+                    and t.occurred_at.date() < action.ex_date
+                ]
+                for account_id in {f.account_id for f in before}:
+                    account_held, account_sold = _held_through(
+                        [f for f in before if f.account_id == account_id],
+                        [t for t in moved if t.account_id == account_id],
+                    )
+                    held |= account_held
+                    sold_cost |= account_sold
 
             for f in result:
                 if (
@@ -300,13 +374,20 @@ def adjust_fills(fills: Sequence[Fill], actions: Sequence[CorporateAction]) -> l
                     )
 
                 elif action.action_type is ActionType.SPINOFF:
-                    if f.side is not Side.BUY:
+                    fraction = action.basis_allocation
+                    if f.id in sold_cost:
+                        next_result.append(
+                            dataclasses.replace(
+                                f, prior_basis=f.prior_basis + sold_cost[f.id] * fraction
+                            )
+                        )
+                        continue
+                    if f.id not in held:
                         next_result.append(f)
                         continue
 
-                    fraction = action.basis_allocation
-                    spun_qty = f.quantity * action.ratio_numerator / action.ratio_denominator
-                    total_basis = f.quantity * f.price
+                    spun_qty = held[f.id] * action.ratio_numerator / action.ratio_denominator
+                    total_basis = held[f.id] * f.price
                     next_result.append(
                         dataclasses.replace(
                             f,
