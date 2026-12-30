@@ -18,6 +18,11 @@ from marketdata.types import Quote, quantize_price
 
 FetchFn = Callable[[Sequence[str]], dict[str, dict]]
 
+# Units Yahoo quotes in that are a hundredth of a currency: London in pence,
+# Johannesburg in cents, Tel Aviv in agorot. Matched before upper-casing,
+# because "GBp" and "GBP" differ only in case and by a factor of 100.
+_HUNDREDTHS = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
+
 
 def _live_fetch(symbols: Sequence[str]) -> dict[str, dict]:
     """The only code here that touches the network."""
@@ -62,11 +67,13 @@ class YahooQuotes:
             # and exactly what the marks screen needs to be able to record.
             if price is None:
                 continue
+            unit = row.get("currency") or "USD"
+            currency = _HUNDREDTHS.get(unit)
             try:
                 quotes[symbol] = Quote(
                     symbol=symbol,
-                    price=quantize_price(price),
-                    currency=(row.get("currency") or "USD").upper(),
+                    price=quantize_price(price / 100 if currency else price),
+                    currency=currency or unit.upper(),
                     # Yahoo's fast_info carries no trustworthy per-quote
                     # timestamp. Stamping now() here would assert freshness
                     # this provider never claimed -- see known-gaps on the

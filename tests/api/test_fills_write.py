@@ -192,3 +192,26 @@ async def test_post_fills_still_accepts_the_offset_forms_the_frontend_sends(clie
             json={"account_id": str(acc), "fills": [_leg(symbol="ZZW", executed_at=when)]},
         )
         assert r.status_code == 201, f"{when} was refused: {r.json()}"
+
+
+async def test_post_fills_stores_a_typed_option_as_an_option(client, conn):
+    acc = await create_account(conn, name="ApiOption", venue="manual", account_type="cash")
+    r = await client.post(
+        "/api/fills", json={"account_id": str(acc), "fills": [_leg(symbol="zzq261120c7.5")]}
+    )
+    assert r.status_code == 201
+    row = await conn.fetchrow(
+        "SELECT i.asset_class, i.symbol, i.contract_multiplier FROM fill f "
+        "JOIN instrument i ON i.id = f.instrument_id WHERE f.account_id = $1",
+        acc,
+    )
+    assert tuple(row) == ("option", "-ZZQ261120C7.5", Decimal(100))
+
+
+async def test_post_fills_refuses_an_option_it_cannot_read(client, conn):
+    acc = await create_account(conn, name="ApiBadOption", venue="manual", account_type="cash")
+    r = await client.post(
+        "/api/fills", json={"account_id": str(acc), "fills": [_leg(symbol="ZZQ 7.5C 11/20")]}
+    )
+    assert r.status_code == 422
+    assert "fills[0].symbol" in r.json()["detail"]

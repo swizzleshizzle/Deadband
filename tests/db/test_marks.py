@@ -1,11 +1,13 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
 
+from db.corporate import add_action
 from db.instruments import upsert_instrument
 from db.marks import latest_marks, resolve_instrument_by_symbol, set_mark
+from ledger.corporate import ActionType, CorporateAction
 from ledger.types import AssetClass, Instrument
 from tests.conftest import requires_db
 
@@ -111,3 +113,41 @@ async def test_an_unknown_symbol_is_refused(conn):
 async def test_symbol_lookup_is_case_insensitive(conn, an_instrument):
     resolved = await resolve_instrument_by_symbol(conn, "marktest1")
     assert resolved == an_instrument
+
+
+async def _split(conn, instrument_id, ex_date, new, old):
+    await add_action(
+        conn,
+        CorporateAction(
+            instrument_id=instrument_id,
+            action_type=ActionType.SPLIT if new > old else ActionType.REVERSE_SPLIT,
+            ex_date=ex_date,
+            ratio_numerator=Decimal(new),
+            ratio_denominator=Decimal(old),
+        ),
+    )
+
+
+async def test_a_mark_from_before_a_split_is_restated(conn, an_instrument):
+    """The share count is restated by the split, so an older price must be too,
+    or 10 shares at 100 become 100 shares at 100."""
+    when = datetime(2026, 8, 8, 12, 0, tzinfo=UTC)
+    await set_mark(conn, an_instrument, Decimal("100"), when)
+    await _split(conn, an_instrument, date(2026, 8, 10), 10, 1)
+    assert await latest_marks(conn, [an_instrument]) == {an_instrument: (Decimal("10"), when)}
+
+
+async def test_a_mark_on_or_after_the_ex_date_is_left_alone(conn, an_instrument):
+    when = datetime(2026, 8, 10, 0, 0, tzinfo=UTC)
+    await set_mark(conn, an_instrument, Decimal("10"), when)
+    await _split(conn, an_instrument, date(2026, 8, 10), 10, 1)
+    assert await latest_marks(conn, [an_instrument]) == {an_instrument: (Decimal("10"), when)}
+
+
+async def test_a_mark_passes_through_every_later_split(conn, an_instrument):
+    when = datetime(2026, 8, 1, tzinfo=UTC)
+    await set_mark(conn, an_instrument, Decimal("6"), when)
+    await _split(conn, an_instrument, date(2026, 7, 1), 5, 1)  # already in the price
+    await _split(conn, an_instrument, date(2026, 8, 5), 3, 1)
+    await _split(conn, an_instrument, date(2026, 8, 9), 1, 4)
+    assert await latest_marks(conn, [an_instrument]) == {an_instrument: (Decimal("8"), when)}

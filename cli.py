@@ -42,11 +42,12 @@ from db.snapshots import add_snapshot, latest_snapshot
 from db.trades import list_trades, regroup_account
 from importers.base import CorporateActionProposal, ImportBatch
 from importers.registry import get_importer, list_importers
+from importers.typed_symbol import typed_instrument
 from ledger.corporate import ActionType, CorporateAction
 from ledger.grouping import TransferError
 from ledger.pnl import unrealized_pnl
 from ledger.reconcile import Position, ReconcileVerdict, Snapshot, UnvaluableRef, reconcile
-from ledger.types import AssetClass, Fill, FillSource, Instrument, Side
+from ledger.types import Fill, FillSource, Side
 from venues.coinbase_client import CoinbaseCredentials, fetch_all_fills
 
 # Migrations that invalidate derived columns already written to the database.
@@ -1561,9 +1562,10 @@ async def cmd_fills_add(args) -> int:
     # whether the symbol is blank depends only on the argument, never on the
     # database, and the failing test for this asserts create_pool is never
     # called at all.
-    symbol = (args.symbol or "").strip()
-    if not symbol:
-        print("error: --symbol must not be blank", file=sys.stderr)
+    try:
+        instrument = typed_instrument(args.symbol or "")
+    except ValueError as exc:
+        print(f"error: --symbol {exc}", file=sys.stderr)
         return 2
 
     # Decimal("abc") raises InvalidOperation, not ValueError -- see
@@ -1601,20 +1603,7 @@ async def cmd_fills_add(args) -> int:
                 print(f"error: no account {account_id}", file=sys.stderr)
                 return 2
             async with conn.transaction():
-                # EQUITY is a placeholder asset class for a hand-entered
-                # symbol this command has no other way to classify -- upsert_
-                # instrument keys on natural_key, so a symbol that already
-                # exists under a different asset class resolves to THAT
-                # instrument rather than minting a second, conflicting one.
-                instrument_id = await upsert_instrument(
-                    conn,
-                    Instrument(
-                        id=None,
-                        asset_class=AssetClass.EQUITY,
-                        symbol=symbol.upper(),
-                        quote_currency="USD",
-                    ),
-                )
+                instrument_id = await upsert_instrument(conn, instrument)
                 fill = Fill(
                     id=uuid4(),
                     account_id=account_id,

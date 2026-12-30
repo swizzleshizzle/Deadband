@@ -100,3 +100,23 @@ def test_no_symbols_means_no_call_and_no_quotes():
 
     assert YahooQuotes(fetch=fetch).quote([]) == {}
     assert calls == [], "an empty request must not hit the provider at all"
+
+
+@pytest.mark.parametrize(
+    ("unit", "currency"), [("GBp", "GBP"), ("GBX", "GBP"), ("ZAc", "ZAR"), ("ILA", "ILS")]
+)
+def test_a_price_in_hundredths_is_converted_to_the_main_unit(unit, currency):
+    """Yahoo quotes London in pence as "GBp". Upper-casing that to "GBP" turned
+    561.70 pence into 561.70 pounds."""
+    out = YahooQuotes(fetch=lambda _s: {"ZZL": {"lastPrice": 561.70, "currency": unit}}).quote(
+        ["ZZL"]
+    )
+    assert out["ZZL"].price == Decimal("5.6170")
+    assert out["ZZL"].currency == currency
+
+
+def test_a_price_in_pounds_is_left_alone():
+    out = YahooQuotes(fetch=lambda _s: {"ZZL": {"lastPrice": 5.617, "currency": "GBP"}}).quote(
+        ["ZZL"]
+    )
+    assert out["ZZL"].price == Decimal("5.6170")

@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
+import pytest
+
 # Private by name, imported deliberately: _fill_dedupe_keys is the single
 # computation commit_batch and probe_duplicates both use (see its docstring),
 # so it is the real dedupe mechanism, not a test-only reimplementation of it.
@@ -18,6 +20,7 @@ from importers.fidelity import (
     is_sweep,
     parse_option_symbol,
 )
+from ledger.cash import CashMovementRow, net_cash
 from ledger.types import AssetClass, Side
 
 # Anchored to this test file's own location, not the process cwd — same
@@ -474,7 +477,7 @@ def test_preamble_line_containing_run_date_as_prose_is_not_mistaken_for_the_head
 
 def test_withdrawal_amount_is_positive_not_the_raw_negative_export_sign():
     """Fidelity's Amount column is signed (negative for an outflow like
-    "ELECTRONIC FUNDS TRANSFER PAID"). Fails if the abs() normalization is
+    "ELECTRONIC FUNDS TRANSFER PAID"). Fails if the sign normalization is
     removed: amount would then be Decimal("-2000.00"), disagreeing with
     Coinbase's twin (which always emits a positive amount for the same
     kind), and anything summing cash_movement.amount across accounts would
@@ -1361,3 +1364,32 @@ def test_a_named_fill_row_is_still_accepted():
     assert len(batch.fills) == 1
     assert batch.fills[0].instrument.symbol == "ZXCO"
     assert not any("blank symbol" in w for w in batch.warnings)
+
+
+# --- A row whose sign is the opposite of its kind undoes an earlier one. -----
+
+
+@pytest.mark.parametrize(
+    ("action", "symbol", "raw", "kind", "amount"),
+    [
+        ("DIVIDEND RECEIVED ZZQ CORP", "ZZQ", "12.50", "dividend", "12.50"),
+        ("DIVIDEND RECEIVED ZZQ CORP", "ZZQ", "-12.50", "dividend", "-12.50"),
+        ("FOREIGN TAX PAID ZZQ CORP", "ZZQ", "-3.00", "tax", "3.00"),
+        ("FOREIGN TAX PAID ZZQ CORP", "ZZQ", "3.00", "tax", "-3.00"),
+        ("ELECTRONIC FUNDS TRANSFER PAID", "", "40.00", "withdrawal", "-40.00"),
+    ],
+)
+def test_a_cash_row_moves_the_balance_by_exactly_its_amount(action, symbol, raw, kind, amount):
+    header = FIXTURE.splitlines()[0]
+    columns = header.split(",")
+    row = dict.fromkeys(columns, "")
+    row |= {"Run Date": "06/01/2026", "Action": action, "Symbol": symbol, "Amount": raw}
+    text = f"{header}\n{','.join(row[c] for c in columns)}\n"
+
+    result = FidelityImporter().parse(text)
+
+    (movement,) = result.cash
+    assert (movement.kind, movement.amount) == (kind, Decimal(amount))
+    assert net_cash([CashMovementRow(movement.kind, movement.amount)], []) == Decimal(raw)
+    reversal = Decimal(amount) < 0
+    assert any("reversal" in w for w in result.warnings) is reversal
