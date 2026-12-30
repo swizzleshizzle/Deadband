@@ -15,6 +15,7 @@ from ledger.grouping import (
     FillAllocation,
     TransferAllocation,
     merge_fill_transfer_events,
+    same_moment_key,
     same_quantity,
 )
 from ledger.types import Direction, Fill, Side
@@ -81,15 +82,21 @@ def compute_pnl(
     with localcontext() as ctx:
         ctx.prec = 50
 
+        opening_side = Side.SELL if direction is Direction.SHORT else Side.BUY
         # One shared ordering rule with group_fills -- see
         # merge_fill_transfer_events for why it is day-bucketed and why the
         # two walks must never diverge.
         ordered = merge_fill_transfer_events(
-            [(fills_by_id[a.fill_id].executed_at, str(a.fill_id), a) for a in allocations],
+            [
+                (
+                    fills_by_id[a.fill_id].executed_at,
+                    same_moment_key(fills_by_id[a.fill_id], opening_side),
+                    a,
+                )
+                for a in allocations
+            ],
             [(t.occurred_at, str(t.transfer_id), t) for t in transfers],
         )
-        opening_side = Side.SELL if direction is Direction.SHORT else Side.BUY
-
         position = Decimal(0)  # units of open position
         basis_total = Decimal(0)  # cost of the open position, per-unit terms
         qty_opened = Decimal(0)

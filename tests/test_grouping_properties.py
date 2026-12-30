@@ -1,5 +1,6 @@
 """Property-based tests for fill grouping invariants."""
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -180,11 +181,6 @@ def test_closed_trades_net_to_flat_wide_magnitude(fills):
         assert net == Fraction(0)
 
 
-def _sort_key(f: Fill) -> tuple[datetime, str]:
-    """Match the grouper's own sort key for determining opening fills."""
-    return (f.executed_at, str(f.id))
-
-
 @given(fill_lists())
 @settings(max_examples=200, deadline=None)
 def test_direction_matches_opening_fill(fills):
@@ -196,13 +192,13 @@ def test_direction_matches_opening_fill(fills):
     for g in groups:
         assert g.direction is not Direction.SPREAD
 
-    # For each group, find the opening fill (earliest by sort key)
+    # For each group, find the opening fill (the earliest)
     for g in groups:
         # All allocations must reference valid fills
         allocation_fills = [by_id[a.fill_id] for a in g.allocations]
 
-        # Find the earliest fill by the grouper's own ordering
-        opening_fill = min(allocation_fills, key=_sort_key)
+        # Every fill here has its own timestamp, so the earliest opened it
+        opening_fill = min(allocation_fills, key=lambda f: f.executed_at)
 
         # Assert direction matches opening fill's side
         if opening_fill.side is Side.BUY:
@@ -222,13 +218,13 @@ def test_direction_matches_opening_fill_wide_magnitude(fills):
     for g in groups:
         assert g.direction is not Direction.SPREAD
 
-    # For each group, find the opening fill (earliest by sort key)
+    # For each group, find the opening fill (the earliest)
     for g in groups:
         # All allocations must reference valid fills
         allocation_fills = [by_id[a.fill_id] for a in g.allocations]
 
-        # Find the earliest fill by the grouper's own ordering
-        opening_fill = min(allocation_fills, key=_sort_key)
+        # Every fill here has its own timestamp, so the earliest opened it
+        opening_fill = min(allocation_fills, key=lambda f: f.executed_at)
 
         # Assert direction matches opening fill's side
         if opening_fill.side is Side.BUY:
@@ -280,7 +276,7 @@ def gross_realized_from_fills(fills: list[Fill]) -> Fraction:
     total = Fraction(0)
     position = Fraction(0)  # signed: + long, - short
     basis = Fraction(0)  # cost of the open position, in price*qty terms
-    for f in sorted(fills, key=_sort_key):
+    for f in sorted(fills, key=lambda f: f.executed_at):
         remaining = Fraction(f.quantity)
         price = Fraction(f.price)
         sign = 1 if f.side is Side.BUY else -1
@@ -383,3 +379,25 @@ def test_sum_of_per_trade_realized_pnl_equals_the_total_from_fills(fills):
         f"grouping moved {per_trade - total} of value: per-trade sum {per_trade} "
         f"!= {total} computed directly from fills across {len(groups)} trades"
     )
+
+
+@given(fill_lists(), st.randoms(use_true_random=False))
+@settings(max_examples=200, deadline=None)
+def test_date_only_fills_give_the_same_trades_whatever_their_ids(fills, rng):
+    """A date-only venue puts several fills on one timestamp, and an imported
+    fill's id is random. The same file must still give the same trades."""
+    day = timedelta(days=1)
+    dated = [dataclasses.replace(f, executed_at=T0 + day * (i // 4)) for i, f in enumerate(fills)]
+    ids = [f.id for f in dated]
+    rng.shuffle(ids)
+    renamed = [dataclasses.replace(f, id=i) for f, i in zip(dated, ids, strict=True)]
+
+    def summary(batch):
+        by_id = {f.id: f for f in batch}
+        return [
+            (g.direction, g.status, g.opened_at, g.closed_at,
+             compute_pnl(g.allocations, by_id, MULTIPLIERS, g.direction))
+            for g in group_fills(batch)
+        ]
+
+    assert summary(dated) == summary(renamed)

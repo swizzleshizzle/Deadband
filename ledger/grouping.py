@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, localcontext
+from itertools import groupby
 from uuid import UUID
 
 from ledger.types import AssetTransfer, Direction, Fill, Side, TradeStatus
@@ -87,9 +88,47 @@ def merge_fill_transfer_events(fill_events, transfer_events):
     return [e[4] for e in decorated]
 
 
-def _sort_key(f: Fill) -> tuple[datetime, str]:
-    # Ties broken by id so grouping is deterministic for simultaneous fills.
-    return (f.executed_at, str(f.id))
+def same_moment_key(f: Fill, opening_side: Side) -> tuple[bool, Decimal, Decimal, str]:
+    """Order for fills that share a timestamp: opening side first, then closing.
+
+    A venue that exports dates without times gives every same-day fill the same
+    timestamp, and the real order cannot be recovered. Fidelity's row order is
+    no evidence either: it lists a day's buys above its sells, even where its
+    own "opening"/"closing" labels show the sale came first. So this is a
+    convention, chosen because it never invents a trade in the direction the
+    account was not holding.
+
+    The id comes last, after quantity and price, because an imported fill's id
+    is random: ordering on it alone made the same file give different trades.
+
+    Everything that orders the fills of a trade MUST use this one helper
+    (group_fills here, compute_pnl in ledger/pnl.py)."""
+    return (f.side is not opening_side, f.quantity, f.price, str(f.id))
+
+
+def _order_same_moment_fills(
+    events: Sequence[Fill | AssetTransfer],
+) -> list[Fill | AssetTransfer]:
+    """Apply same_moment_key to each run of simultaneous fills in a walk.
+
+    Which side opens depends on what is held when the run starts: selling adds
+    to a short, buying adds to anything else."""
+    ordered: list[Fill | AssetTransfer] = []
+    position = Decimal(0)
+    for (_moment, is_fill), run_iter in groupby(
+        events,
+        key=lambda e: (e.executed_at, True) if isinstance(e, Fill) else (e.occurred_at, False),
+    ):
+        run = list(run_iter)
+        if not is_fill:
+            position -= sum((t.quantity for t in run), Decimal(0))
+        else:
+            is_short = position < 0 and not same_quantity(position, Decimal(0))
+            opening_side = Side.SELL if is_short else Side.BUY
+            run.sort(key=lambda f: same_moment_key(f, opening_side))
+            position += sum((f.signed_quantity for f in run), Decimal(0))
+        ordered.extend(run)
+    return ordered
 
 
 def group_fills(
@@ -123,7 +162,7 @@ def group_fills(
 
     all_keys = set(buckets) | set(xfer_buckets)
     for account_id, instrument_id in sorted(all_keys, key=lambda k: (str(k[0]), str(k[1]))):
-        bucket = sorted(buckets[(account_id, instrument_id)], key=_sort_key)
+        bucket = buckets[(account_id, instrument_id)]
         xfers = sorted(
             xfer_buckets[(account_id, instrument_id)],
             key=lambda t: (t.occurred_at, str(t.id)),
@@ -136,6 +175,7 @@ def group_fills(
         with localcontext() as ctx:
             ctx.prec = 200
 
+            events = _order_same_moment_fills(events)
             position = Decimal(0)
             allocations: list[FillAllocation] = []
             transfer_allocs: list[TransferAllocation] = []
